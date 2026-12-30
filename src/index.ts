@@ -21,6 +21,7 @@ import { runTask, type Running, type Task } from './runTask.ts';
 import { sessionFile } from './sessionFile.ts';
 import { startRequests } from './startRequests.ts';
 import { stayOnline } from './stayOnline.ts';
+import { sendUsage } from './usage.ts';
 
 const terminal = createInterface({ input: process.stdin, output: process.stdout, prompt: '' });
 const say = (line: string) => console.log(line);
@@ -72,6 +73,7 @@ try {
     const gone = new AbortController();
     const running = new Map<string, Running>();
     const listening = followUps(client, running, wait, gone.signal);
+    const measuring = sendUsage(client, { claude: query, codex: () => startCodex(process.env), env: process.env }, wait, gone.signal);
     const start = (task: Task) =>
       runTask(client, task, { claude: query, codex: () => startCodex(process.env), env: process.env, say: announce, wait, running, hold, alert });
     const talk = {
@@ -92,7 +94,7 @@ try {
     const starting = startRequests(client, currentFolder, { trust, start, say: announce, wait }, gone.signal);
     await stayOnline(client, say, wait);
     gone.abort();
-    await Promise.all([asking, listening, starting, phone.done]);
+    await Promise.all([asking, listening, measuring, starting, phone.done]);
     say('This Mac was disconnected.');
   }
 } catch (error) {

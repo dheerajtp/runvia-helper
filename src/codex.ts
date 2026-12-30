@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 
 import { codexChanges } from './changes.ts';
 import { answerCodex, askQuestions, type Call, type Change } from './codexAsk.ts';
-import { visible, type Entry } from './entries.ts';
+import { usedTool, visible, type Entry } from './entries.ts';
 import type { Host, Turn } from './runTask.ts';
 
 /** One `codex app-server` process: JSON messages in, one per line out. */
@@ -35,6 +35,9 @@ type Item = {
   commandActions?: { type: string; name?: string }[];
   changes?: Change[];
   id?: string;
+  server?: string;
+  tool?: string;
+  namespace?: string | null;
   questions?: { title: string; options: string[] | null }[] | null;
 };
 
@@ -57,7 +60,8 @@ export function codexEntries(item: Item): Entry[] {
     return (item.changes ?? []).map((c) => did(`${words[c.kind.type] ?? 'Changed'} ${basename(c.path)}`));
   }
   if (item.type === 'webSearch') return [did('Looked something up online')];
-  if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') return [did('Used another tool')];
+  if (item.type === 'mcpToolCall') return [did(usedTool(item.tool ?? '', item.server))];
+  if (item.type === 'dynamicToolCall') return [did(usedTool(item.tool ?? '', item.namespace ?? undefined))];
   return [];
 }
 

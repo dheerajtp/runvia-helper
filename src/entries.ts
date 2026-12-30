@@ -5,7 +5,56 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 
 export type Entry = { kind: 'said' | 'did'; body: string };
 
-/** A short line for one tool call. Commands are written out; file contents and full paths never are. */
+/** Most characters of a tool, service or model name that is shown. */
+const nameMax = 40;
+
+/** A name as the owner reads it: letters and numbers only, one word apart, short enough for one line. */
+export function cleanName(name: string) {
+  // Invisible fillers are letters to Unicode, so they are taken out with the rest.
+  return Array.from(name.replace(/(?:\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}])+/gu, ' ').trim()).slice(0, nameMax).join('').trim();
+}
+
+/** The line for a tool with no line of its own: its name, and its service when it has one. */
+export function usedTool(tool: string, server?: string) {
+  const name = cleanName(typeof tool === 'string' ? tool : '');
+  if (!name) return 'Used another tool';
+  const service = cleanName(typeof server === 'string' ? server.replace(/^claude_ai_/, '').replace(/^plugin_.+?_/, '') : '');
+  return service ? `Used "${name}" from "${service}"` : `Used the "${name}" tool`;
+}
+
+/** Claude's other tools in plain words. A Map, so a name such as constructor is not found by accident. */
+const known = new Map<string, string>([
+  ['Agent', 'Asked a helper agent to do part of the job'],
+  ['Task', 'Asked a helper agent to do part of the job'],
+  ['TodoWrite', 'Updated its to-do list'],
+  ['TaskCreate', 'Updated its to-do list'],
+  ['TaskUpdate', 'Updated its to-do list'],
+  ['TaskGet', 'Checked its to-do list'],
+  ['TaskList', 'Checked its to-do list'],
+  ['TaskStop', 'Stopped something running in the background'],
+  ['Monitor', 'Watched something running in the background'],
+  ['Skill', 'Followed a saved set of instructions'],
+  ['ToolSearch', 'Looked for the right tool'],
+  ['EnterPlanMode', 'Started making a plan'],
+  ['ExitPlanMode', 'Finished its plan'],
+  ['Workflow', 'Ran a set of steps with helper agents'],
+  ['ListMcpResources', 'Looked at a connected service'],
+  ['ListMcpResourcesTool', 'Looked at a connected service'],
+  ['ReadMcpResource', 'Looked at a connected service'],
+  ['ReadMcpResourceTool', 'Looked at a connected service'],
+  ['ReadMcpResourceDir', 'Looked at a connected service'],
+  ['ReadMcpResourceDirTool', 'Looked at a connected service'],
+  ['CronCreate', 'Scheduled something for later'],
+  ['ScheduleWakeup', 'Scheduled something for later'],
+  ['CronDelete', 'Cancelled something scheduled'],
+  ['CronList', 'Checked what is scheduled'],
+  ['Artifact', 'Made a page to share'],
+  ['PushNotification', 'Sent you a notification'],
+  ['EnterWorktree', 'Started working in a separate copy of the project'],
+  ['ExitWorktree', 'Left the separate copy of the project'],
+]);
+
+/** A short line for one tool call. Commands are written out; file contents, full paths and tool input never are. */
 function action(tool: string, input: Record<string, unknown>) {
   const file = basename(String(input.file_path ?? input.notebook_path ?? 'a file'));
   if (tool === 'Edit' || tool === 'NotebookEdit') return `Edited ${file}`;
@@ -15,7 +64,10 @@ function action(tool: string, input: Record<string, unknown>) {
   if (tool === 'Grep' || tool === 'Glob') return 'Searched the project';
   if (tool === 'WebSearch' || tool === 'WebFetch') return 'Looked something up online';
   if (tool === 'AskUserQuestion') return 'Asked a question';
-  return 'Used another tool';
+  const line = known.get(tool);
+  if (line) return line;
+  const [, server, name] = /^mcp__(.+?)__(.+)$/s.exec(tool) ?? [];
+  return server ? usedTool(name, server) : usedTool(tool);
 }
 
 /** Where a path really leads: every link followed in turn, as the system does it, also for a file not there yet. */
