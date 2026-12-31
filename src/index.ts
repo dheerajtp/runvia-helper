@@ -10,6 +10,7 @@ import { parseEnv } from 'node:util';
 import { phoneAlert } from './alert.ts';
 import { askTasks } from './askTasks.ts';
 import { startCodex } from './codex.ts';
+import { codexFence, fenced } from './codexFence.ts';
 import { readConfig, readMainFolder, readPushUrl } from './config.ts';
 import { connect } from './connect.ts';
 import { followUps } from './followUps.ts';
@@ -59,6 +60,7 @@ try {
   console.log('Runvia helper is ready.');
   const announce = (line: string) => say(`\n${line}`); // off the line where a question is waiting
   const trust = trustStore(join(homedir(), '.runvia', 'trust.json'), announce);
+  const codex = fenced(() => startCodex(process.env), () => codexFence(process.env)); // one for the whole run: it remembers a pass
   const hold = keepAwake(say);
   keepAwakeOnCharger(announce);
   const alert = phoneAlert(client, pushUrl, announce);
@@ -75,7 +77,7 @@ try {
     const listening = followUps(client, running, wait, gone.signal);
     const measuring = sendUsage(client, { claude: query, codex: () => startCodex(process.env), env: process.env }, wait, gone.signal);
     const start = (task: Task) =>
-      runTask(client, task, { claude: query, codex: () => startCodex(process.env), env: process.env, say: announce, wait, running, hold, alert });
+      runTask(client, task, { claude: query, codex, env: process.env, say: announce, wait, running, hold, alert });
     const talk = {
       ask: (question: string, signal?: AbortSignal) => ask(question, signal ? AbortSignal.any([gone.signal, signal]) : gone.signal),
       say,
@@ -95,7 +97,7 @@ try {
     await stayOnline(client, say, wait);
     gone.abort();
     await Promise.all([asking, listening, measuring, starting, phone.done]);
-    say('This Mac was disconnected.');
+    say('This computer was disconnected.');
   }
 } catch (error) {
   console.error((error as Error).message);

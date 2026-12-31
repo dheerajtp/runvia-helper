@@ -1,7 +1,9 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { readlinkSync } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path';
+
+export const windows = sep === '\\';
 
 export type Entry = { kind: 'said' | 'did'; body: string };
 
@@ -60,7 +62,7 @@ function action(tool: string, input: Record<string, unknown>) {
   if (tool === 'Edit' || tool === 'NotebookEdit') return `Edited ${file}`;
   if (tool === 'Write') return `Wrote ${file}`;
   if (tool === 'Read') return `Read ${file}`;
-  if (tool === 'Bash') return input.command ? `Ran: ${visible(String(input.command))}` : 'Ran a command';
+  if (tool === 'Bash' || tool === 'PowerShell') return input.command ? `Ran: ${visible(String(input.command))}` : 'Ran a command';
   if (tool === 'Grep' || tool === 'Glob') return 'Searched the project';
   if (tool === 'WebSearch' || tool === 'WebFetch') return 'Looked something up online';
   if (tool === 'AskUserQuestion') return 'Asked a question';
@@ -70,10 +72,50 @@ function action(tool: string, input: Record<string, unknown>) {
   return server ? usedTool(name, server) : usedTool(tool);
 }
 
+/** A leading ~ read as the home folder. */
+export const fromHome = (path: string) => path.replace(windows ? /^~(?=$|[\\/])/ : /^~(?=$|\/)/, () => homedir());
+
+/** Whether `readlinkSync` failed only because there is no link at `path`: a plain file or folder, or nothing yet. */
+function noLink(path: string, { code }: NodeJS.ErrnoException) {
+  if (code === 'EINVAL' || code === 'ENOENT') return true;
+  // Windows has other codes for the same on some disks, so there the disk is asked again.
+  return windows && (code === 'UNKNOWN' || code === 'EISDIR') && !lstatSync(path).isSymbolicLink();
+}
+
+/** The path in the capitals the disk has, also when its last parts are not there. */
+export function onDisk(path: string): string {
+  try {
+    return realpathSync.native(path);
+  } catch (error) {
+    // Windows: what cannot be looked up may be a private file by its short name (GIT-CR~1).
+    if (windows && ((error as NodeJS.ErrnoException).code !== 'ENOENT' || /~\d/.test(basename(path)))) throw error;
+    return path === dirname(path) ? path : join(onDisk(dirname(path)), basename(path));
+  }
+}
+
+/**
+ * The full path of `path` seen from `folder`. Looks at the text as given: `resolve` can make a network path look like one on this disk,
+ * and Windows reads `D:x` from a folder on D: that only the program using it knows.
+ */
+export function pathFrom(folder: string, path: string) {
+  if (windows && /^[\\/]([\\/]|\?\?[\\/])/.test(path)) throw new Error('Network or device path');
+  if (windows && /^[a-z]:(?![\\/])/i.test(path)) throw new Error('Drive without a full path');
+  return resolve(folder, path);
+}
+
+/** The root of a full path. Windows signs in to any computer a network path names, so such a path must never reach the disk. */
+function rootOf(path: string) {
+  const { root } = parse(path);
+  if (windows && /^[\\/]{2}/.test(root)) throw new Error('Network or device path');
+  return root;
+}
+
 /** Where a path really leads: every link followed in turn, as the system does it, also for a file not there yet. */
 export function real(path: string, followed?: string[]) {
-  const parts = path.split(sep);
-  let at: string = sep;
+  // Windows takes out .. before it follows links, and reads a path without a drive from the current one.
+  const full = windows ? pathFrom('', path) : path;
+  let at = rootOf(full);
+  const parts = full.slice(at.length).split(sep);
   let links = 0;
   while (parts.length) {
     const part = parts.shift()!;
@@ -82,22 +124,25 @@ export function real(path: string, followed?: string[]) {
       at = dirname(at);
       continue;
     }
+    // Windows can read `link.` or `link:x` as `link`, so where such a name leads is not known.
+    if (windows && /[. ]$|:/.test(part)) throw new Error('Unclear name');
     const next = join(at, part);
     let to: string;
     try {
       to = readlinkSync(next);
     } catch (error) {
-      const { code } = error as NodeJS.ErrnoException;
-      if (code !== 'EINVAL' && code !== 'ENOENT') throw error; // EINVAL: not a link. ENOENT: not there yet.
+      if (!noLink(next, error as NodeJS.ErrnoException)) throw error;
       at = next;
       continue;
     }
     if (++links > 40) throw new Error('Too many links');
     followed?.push(next);
-    if (isAbsolute(to)) at = sep;
-    parts.unshift(...to.split(sep));
+    if (windows) to = pathFrom(at, to);
+    const root = rootOf(to);
+    if (root) at = root;
+    parts.unshift(...to.slice(root.length).split(sep));
   }
-  return at;
+  return windows ? onDisk(at) : at; // a short name (GIT-CR~1) is written out
 }
 
 /** Hidden, blank and direction-changing characters are written out, and so is a backslash that would imitate that. */
@@ -143,7 +188,7 @@ export function answers(input: Record<string, unknown>, replies: unknown) {
 
 /** A path as the owner reads it. Outside the project the full path shows, so it cannot pass for a project file. */
 export function shownPath(folder: string, path: string) {
-  const target = real(resolve(folder, path));
+  const target = real(pathFrom(folder, path));
   const inside = relative(real(folder), target);
   return inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : target;
 }
@@ -151,11 +196,13 @@ export function shownPath(folder: string, path: string) {
 /** What the owner must read to approve one tool call. Nothing is left out; the server marks what is too long. */
 export function question(tool: string, input: Record<string, unknown>, folder: string) {
   const path = String(input.file_path ?? input.notebook_path ?? '');
+  // Windows: Claude may read /c/x as C:\x, so a path without a drive is never put on the card as if it were known.
+  if (windows && /^\s*[\\/](?![\\/])/.test(path)) throw new Error('No drive');
   // Claude's tools trim a path and read a leading ~ as the home folder, so the card does too.
-  const target = path && real(resolve(folder, path.trim().replace(/^~(?=$|\/)/, homedir())));
+  const target = path && real(pathFrom(folder, fromHome(path.trim())));
   const file = target && shownPath(folder, target);
   const [title, detail] =
-    tool === 'Bash' ? [input.dangerouslyDisableSandbox ? 'Run this command outside the sandbox?' : 'Run this command?', String(input.command ?? '')]
+    tool === 'Bash' || tool === 'PowerShell' ? [input.dangerouslyDisableSandbox ? 'Run this command outside the sandbox?' : 'Run this command?', String(input.command ?? '')]
     : path && tool === 'Read' ? ['Read this file?', file]
     : path && tool === 'Write' ? ['Write this file?', file]
     : path && (tool === 'Edit' || tool === 'NotebookEdit') ? ['Edit this file?', file]

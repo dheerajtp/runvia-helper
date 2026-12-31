@@ -19,7 +19,7 @@ export async function connect(client: SupabaseClient, computerName: string, { as
 
   const paired = await client.from('computers').select('name').eq('helper_id', user.id).maybeSingle();
   if (paired.error) throw new Error(offline);
-  if (paired.data) return say('This Mac is connected.');
+  if (paired.data) return say('This computer is connected.');
 
   for (;;) {
     const entered = await ask('Type the code from the app: ');
@@ -30,7 +30,7 @@ export async function connect(client: SupabaseClient, computerName: string, { as
     }
     // Shows whose account it is, so a code sent by a stranger is noticed.
     say('Only continue if this code is on your own screen. The email below is not verified.');
-    const answer = await ask(`Connect this Mac to ${owner.data}? Anyone signed in to that account will be able to control this Mac. (y/n) `);
+    const answer = await ask(`Connect this computer to ${owner.data}? Anyone signed in to that account will be able to control this computer. (y/n) `);
     if (answer.trim().toLowerCase() !== 'y') {
       say('Not connected.');
       continue;
@@ -40,6 +40,6 @@ export async function connect(client: SupabaseClient, computerName: string, { as
       say(claimed.error ? offline : badCode);
       continue;
     }
-    return say('Connected. You can see this Mac in the app.');
+    return say('Connected. You can see this computer in the app.');
   }
 }

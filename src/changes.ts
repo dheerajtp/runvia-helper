@@ -1,10 +1,9 @@
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { lstatSync, realpathSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { lstatSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 
 import type { Change } from './codexAsk.ts';
-import { real, shownPath, visible } from './entries.ts';
+import { fromHome, onDisk, pathFrom, real, shownPath, visible, windows } from './entries.ts';
 
 type Held = 'private' | 'outside' | 'unreadable';
 /** One file an agent changed. When held, only its name leaves this Mac. */
@@ -19,20 +18,19 @@ const privateFolder = /^(\.(ssh|aws|gnupg|docker|kube)|gcloud)$/iu;
 const backupEnding = /(\.(bak|backup|old|orig|save|copy)|~)+$/iu;
 // shortcut: only the first line of a key block is recognised, so an edit inside an existing block in a file with another name is sent.
 const keyBlock = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY/;
-const isPrivate = (path: string) => privateFile.test(basename(path).replace(backupEnding, '')) || path.split(sep).some((part) => privateFolder.test(part));
+/** The names in a path. Windows opens the same file with a stream (`:…`), dots or spaces after a name, so they are taken off. */
+const namesIn = (path: string) => windows
+  ? path.replace(/^[a-z]:/i, '').split(/[\\/]/).map((part) => part.replace(/:.*$/s, '').replace(/[. ]+$/, ''))
+  : path.split(sep);
+const isPrivate = (path: string) => {
+  const names = namesIn(path);
+  return privateFile.test((names.findLast(Boolean) ?? '').replace(backupEnding, '')) || names.some((name) => privateFolder.test(name));
+};
 
-/** The path in the capitals the disk has, also when its last parts are not there. */
-function onDisk(path: string): string {
+function there(folder: string, given: unknown): boolean {
   try {
-    return realpathSync.native(path);
-  } catch {
-    return path === dirname(path) ? path : join(onDisk(dirname(path)), basename(path));
-  }
-}
-
-function there(path: unknown): boolean {
-  try {
-    return typeof path === 'string' && !!lstatSync(path);
+    const path = pathFrom(folder, String(given));
+    return !!lstatSync(join(real(dirname(path)), basename(path))); // `real` first: it keeps Windows off the network
   } catch {
     return false;
   }
@@ -44,7 +42,7 @@ function place(folder: string, given: unknown): Place {
   const named = (path: string) => visible(basename(path) || 'a file');
   const links: string[] = []; // any link on the way may have a private name
   try {
-    const target = onDisk(real(full, links));
+    const target = onDisk(real(pathFrom(folder, given), links));
     const shown = shownPath(onDisk(real(folder)), target);
     const outside = isAbsolute(shown);
     return { path: outside ? named(target) : visible(shown), held: [given, full, target, ...links].some(isPrivate) ? 'private' : outside ? 'outside' : null };
@@ -110,7 +108,7 @@ export function claudeChanges(folder: string) {
         const input = (block.input ?? {}) as Record<string, unknown>;
         const path = input.file_path ?? input.notebook_path;
         // Claude's tools trim a path and read a leading ~ as the home folder.
-        const given = typeof path === 'string' ? path.trim().replace(/^~(?=$|\/)/, homedir()) : path;
+        const given = typeof path === 'string' ? fromHome(path.trim()) : path;
         calls.set(block.id, { tool: block.name, before: place(folder, given) }); // now too: a link may be gone afterwards
       }
       return [];
@@ -163,7 +161,7 @@ export function codexChanges(folder: string) {
     const sides = (change: Partial<Change> | null) => [change?.path, ...(change?.kind?.move_path ? [change.kind.move_path] : [])];
     if (method !== 'item/completed') {
       // Before the change as well: a deleted or moved link no longer shows where it led.
-      started.set(id, new Map(list.flatMap(sides).map((path) => [path, { ...place(folder, path), there: there(resolve(folder, String(path))) }])));
+      started.set(id, new Map(list.flatMap(sides).map((path) => [path, { ...place(folder, path), there: there(folder, path) }])));
       return [];
     }
     const before = started.get(id);
@@ -181,7 +179,7 @@ export function codexChanges(folder: string) {
         // Stays unreadable: a surprise in the data must not stop the task.
       }
       // Otherwise a removed link could send what it led to: a new file must still be there now, any other must have been seen first.
-      const unseen = type === 'add' ? !there(resolve(folder, String(change?.path))) : !before?.get(change?.path)?.there;
+      const unseen = type === 'add' ? !there(folder, change?.path) : !before?.get(change?.path)?.there;
       return diff === undefined ? [] : [changed(kinds[type] ?? 'edited', places.map(([first]) => first.path).join(' → '), places.flat(), unseen ? null : diff)];
     });
   };

@@ -1,7 +1,8 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-// Keeps the helper's sign-in between runs, in a file only this Mac user can read.
+// Keeps the helper's sign-in between runs, in a file only this user can read.
+// Windows ignores these modes: there the file relies on the private user folder.
 export function sessionFile(path: string) {
   const read = (): Record<string, string> => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {});
   const write = (items: Record<string, string>) => {

@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -11,18 +11,26 @@ import type { Host, Turn } from './runTask.ts';
 /** One `codex app-server` process: JSON messages in, one per line out. */
 export type Server = { send: (message: object) => void; lines: AsyncIterable<string>; close: () => void };
 
+export const codexProgram = join('node_modules', '@openai', 'codex', 'bin', 'codex.js');
+
+/** Ends Codex with whatever command it is running. */
+export function endCodex(child: ChildProcess) {
+  if (process.platform !== 'win32') return void child.kill();
+  // Windows ends only the one process otherwise. An ended one is left alone: its number may belong to another program by now.
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => {});
+}
+
 export function startCodex(env: NodeJS.ProcessEnv): Server {
-  const program = join('node_modules', '@openai', 'codex', 'bin', 'codex.js');
-  const child = spawn(process.execPath, [program, 'app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
+  const child = spawn(process.execPath, [codexProgram, 'app-server'], { env, stdio: ['pipe', 'pipe', 'ignore'] });
   child.on('error', () => {}); // the output just ends, which the turn reports
   child.stdin.on('error', () => {});
   return {
     send: (message) => void child.stdin.write(`${JSON.stringify(message)}\n`),
     lines: createInterface({ input: child.stdout }),
-    // Also ends whatever command Codex is running.
     close: () => {
-      child.stdin.end();
-      child.kill();
+      if (process.platform !== 'win32') child.stdin.end(); // there Codex could end before its commands are found
+      endCodex(child);
     },
   };
 }
@@ -83,11 +91,14 @@ function settings(folder: string, trusted: boolean) {
   };
 }
 
-export function codexTurns({ folder, trusted }: { folder: string; trusted: boolean }, host: Host, start: () => Server): Turn {
+export function codexTurns({ folder, trusted, agreed }: { folder: string; trusted: boolean; agreed: () => void }, host: Host, start: () => Server | Promise<Server>): Turn {
   let thread: string | undefined; // what a follow-up continues
   return async (text, stop) => {
-    const given = settings(folder, trusted);
-    const server = start();
+    const server = await start();
+    if (stop.signal.aborted) {
+      server.close();
+      return false;
+    }
     stop.signal.addEventListener('abort', server.close);
     const failed = (why?: string) => {
       if (!stop.signal.aborted) host.say(`Codex could not finish. Check that you are signed in (npx codex login).${why ? ` ${why}` : ''}`);
@@ -151,6 +162,8 @@ export function codexTurns({ folder, trusted }: { folder: string; trusted: boole
           steering.delete(id);
         } else if (error && id !== undefined) return failed(error.message);
         else if (id === 1) {
+          agreed(); // again: the folder may have been replaced while Codex started
+          const given = settings(folder, trusted);
           server.send({ method: 'initialized' });
           server.send({ id: 2, method: thread ? 'thread/resume' : 'thread/start', params: { ...given, threadId: thread } });
         } else if (id === 2) {

@@ -38,7 +38,7 @@ export type Task = {
 export type Running = { stop: () => void; send: (message: string, body: string) => Promise<void> };
 type Tools = {
   claude: Claude;
-  codex?: () => Server;
+  codex?: () => Server | Promise<Server>;
   env: Options['env'];
   say: (line: string) => void;
   wait: (seconds: number) => Promise<unknown>;
@@ -154,7 +154,10 @@ export async function runTask(client: SupabaseClient, { prompt, folder, folderNa
   };
 
   const host: Host = { askOwner, send, change, waiting, say };
-  const given = { folder, trusted };
+  const agreed = () => {
+    if (unchanged?.() === false) throw new Error('The project folder was moved or replaced, so the task was stopped.');
+  };
+  const given = { folder, trusted, agreed };
   const run = tool === 'codex' ? codexTurns(given, host, codex!) : claudeTurns(given, host, claude, env);
 
   /** One turn: from a prompt until the agent has nothing left to do, or the owner stops it. */
@@ -163,7 +166,7 @@ export async function runTask(client: SupabaseClient, { prompt, folder, folderNa
     ended = false;
     const release = hold();
     try {
-      if (unchanged?.() === false) throw new Error('The project folder was moved or replaced, so the task was stopped.');
+      agreed();
       finished = await run(text, stopper);
     } catch (error) {
       if (!stopper.signal.aborted) say((error as Error).message);

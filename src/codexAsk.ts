@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { answers, choices, real, shownPath, visible } from './entries.ts';
+import { answers, choices, real, shownPath, visible, windows } from './entries.ts';
 import type { Host } from './runTask.ts';
 
 export type Change = { path: string; kind: { type: string; move_path?: string | null }; diff?: string };
@@ -14,10 +14,19 @@ export type Reply = { result: unknown } | { error: { code: number; message: stri
 
 const log = (host: Host, body: string) => host.send({ kind: 'did', body });
 /** Every full path in a request, as it truly resolves. */
-const resolved = (value: unknown) => JSON.stringify(value, (_key, v) => (typeof v === 'string' && isAbsolute(v) ? real(v) : v), 2);
+const resolved = (value: unknown, links?: string[]) => JSON.stringify(value, (_key, v) => (typeof v === 'string' && isAbsolute(v) ? real(v, links) : v), 2);
 
-/** True when resolving changes nothing, so what Codex was sent is where it leads. */
-const asSent = (value: unknown) => resolved(value) === JSON.stringify(value, null, 2);
+/** True when there is no link on the way and resolving changes nothing, so what Codex was sent is where it leads. */
+function asSent(value: unknown) {
+  const links: string[] = [];
+  // `real` also corrects capitals on Windows. Only A-Z: other letters that look alike can be another folder.
+  const same = (text: string) => (windows ? text.replace(/[A-Z]/g, (c) => c.toLowerCase()) : text);
+  try {
+    return same(resolved(value, links)) === same(JSON.stringify(value, null, 2)) && !links.length;
+  } catch {
+    return false; // a path that cannot be followed is never approved
+  }
+}
 /** True when every file path asked for is a full one, or one of Codex's own named places. */
 function plain(permissions: any) {
   const { read, write, entries } = permissions.fileSystem ?? {};
@@ -75,18 +84,21 @@ export async function answerCodex(context: Context, method: string, params: any,
 
   if (method === 'item/commandExecution/requestApproval') {
     const { kind, command, cwd, reason, networkApprovalContext: network, additionalPermissions: more } = params;
-    // Codex gets the paths as it sent them, so a link among them could be repointed after the owner looked.
-    if ((!command && !network) || (cwd && !asSent(cwd)) || (more && !(plain(more) && asSent(more)))) return { result: { decision: 'decline' } };
-    return decided(() => ({
-      title: network ? 'Allow network access?' : kind === 'writeStdin' ? 'Type this into a running command?' : "Run this command outside Codex's limits?",
-      detail: [
-        network && `${network.protocol}://${network.host}`,
-        command,
-        cwd && realpathSync(cwd) !== realpathSync(folder) && `\nIn ${realpathSync(cwd)}`,
-        more && `\nWith more access:\n${resolved(more)}`,
-        reason && `\nCodex says: ${reason}`,
-      ].filter(Boolean).join('\n'),
-    }));
+    const folderAt = (path: string) => realpathSync(real(path)); // `real` first: it keeps Windows off the network
+    return decided(() => {
+      // Codex gets the paths as it sent them, so a link among them could be repointed. Checked again after the owner answered.
+      if ((!command && !network) || (cwd && !(isAbsolute(cwd) && asSent(cwd))) || (more && !(plain(more) && asSent(more)))) throw new Error('Not as sent');
+      return {
+        title: network ? 'Allow network access?' : kind === 'writeStdin' ? 'Type this into a running command?' : "Run this command outside Codex's limits?",
+        detail: [
+          network && `${network.protocol}://${network.host}`,
+          command,
+          cwd && folderAt(cwd) !== folderAt(folder) && `\nIn ${folderAt(cwd)}`,
+          more && `\nWith more access:\n${resolved(more)}`,
+          reason && `\nCodex says: ${reason}`,
+        ].filter(Boolean).join('\n'),
+      };
+    });
   }
   if (method === 'item/fileChange/requestApproval') {
     // Accepting a root would allow writes there for the rest of the session.
